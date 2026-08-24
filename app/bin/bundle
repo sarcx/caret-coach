@@ -1,0 +1,53 @@
+#!/bin/bash
+# Assembles CaretCoach.app. A bare SwiftPM binary cannot own a menu-bar item or hold an
+# Accessibility grant — macOS needs a bundle with an identifier to attribute the permission to.
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+
+CONFIG="${1:-debug}"
+APP="build/CaretCoach.app"
+
+swift build -c "$CONFIG"
+BINARY="$(swift build -c "$CONFIG" --show-bin-path)/CaretCoach"
+
+rm -rf "$APP"
+mkdir -p "$APP/Contents/MacOS"
+
+cp "$BINARY" "$APP/Contents/MacOS/CaretCoach"
+
+cat > "$APP/Contents/Info.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleName</key>              <string>Caret Coach</string>
+  <key>CFBundleDisplayName</key>       <string>Caret Coach</string>
+  <key>CFBundleIdentifier</key>        <string>com.todor.caret-coach</string>
+  <key>CFBundleExecutable</key>        <string>CaretCoach</string>
+  <key>CFBundlePackageType</key>       <string>APPL</string>
+  <key>CFBundleShortVersionString</key><string>0.1</string>
+  <key>CFBundleVersion</key>           <string>1</string>
+  <key>LSMinimumSystemVersion</key>    <string>26.0</string>
+  <!-- No Dock icon: it lives in the menu bar. -->
+  <key>LSUIElement</key>               <true/>
+</dict>
+</plist>
+PLIST
+
+# The Accessibility grant is remembered against the code signature. Signing with the local
+# certificate keeps one identity across rebuilds, so the permission is granted once rather than
+# after every build. Without it, ad-hoc signing works but the grant dies with each new binary —
+# run bin/make-signing-cert to stop that.
+IDENTITY="Caret Coach Local Signing"
+if security find-identity -v -p codesigning | grep -q "$IDENTITY"; then
+  codesign --force --sign "$IDENTITY" --identifier com.todor.caret-coach "$APP" >/dev/null
+  echo "Signed with: $IDENTITY"
+else
+  codesign --force --sign - --identifier com.todor.caret-coach "$APP" >/dev/null
+  echo "Signed ad-hoc — Accessibility will need granting again after each rebuild."
+  echo "Run bin/make-signing-cert once to fix that."
+fi
+
+echo "Built $PWD/$APP"
+echo "Run it with: open $APP"
