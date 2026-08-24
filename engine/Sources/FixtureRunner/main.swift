@@ -84,6 +84,11 @@ do {
   exit(2)
 }
 
+// Pure logic, no server and no model needed.
+if CommandLine.arguments.contains("--clauses") {
+  exit(runClauseChecks() ? 0 : 1)
+}
+
 // The engine as the app will use it: LanguageTool plus the personal rules.
 if CommandLine.arguments.contains("--check") {
   await runLanguageTool(personalRules: true)

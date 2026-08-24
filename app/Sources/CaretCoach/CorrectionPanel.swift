@@ -56,25 +56,37 @@ final class CorrectionPanel: NSPanel {
     onClose?()
   }
 
-  func show(corrections: [Correction], in original: String, accept: @escaping () -> Void) {
+  func show(corrections: [Correction], caret: CGRect?, accept: @escaping () -> Void) {
     onAccept = accept
     stack.setViews([], in: .top)
 
-    stack.addView(heading("\(corrections.count) to fix"), in: .top)
+    stack.addView(heading(corrections.count == 1 ? "1 to fix" : "\(corrections.count) to fix"), in: .top)
     for (index, correction) in corrections.enumerated() {
       stack.addView(row(index + 1, correction), in: .top)
     }
     stack.addView(footer(), in: .top)
 
-    _ = original
-    positionNearMouse()
+    if let caret {
+      position(underCaret: caret)
+    } else {
+      positionNearMouse()
+    }
     orderFrontRegardless()
   }
 
   func showMessage(_ message: String) {
     onAccept = nil
     stack.setViews([], in: .top)
-    stack.addView(heading(message), in: .top)
+
+    // Wrapping, because these run to several lines: the field report is a small table.
+    let label = NSTextField(wrappingLabelWithString: message)
+    label.font = message.contains("\n")
+      ? .monospacedSystemFont(ofSize: 11, weight: .regular)
+      : .systemFont(ofSize: 12, weight: .medium)
+    label.textColor = .labelColor
+    label.preferredMaxLayoutWidth = 380
+    stack.addView(label, in: .top)
+
     positionNearMouse()
     orderFrontRegardless()
   }
@@ -140,6 +152,36 @@ final class CorrectionPanel: NSPanel {
     label.font = .monospacedSystemFont(ofSize: 10, weight: .regular)
     label.textColor = .tertiaryLabelColor
     return label
+  }
+
+  /// Places the panel under the caret. The accessibility API measures from the top-left of the
+  /// primary display with y increasing downward; windows are placed from the bottom-left with y
+  /// increasing upward. Only the left edge of the rectangle is trusted — a field asked for the
+  /// bounds of a zero-length caret may answer with the whole line, as Notes does.
+  func position(underCaret axRect: CGRect) {
+    layoutIfNeeded()
+    let size = stack.fittingSize
+    setContentSize(NSSize(width: max(size.width, 380), height: size.height))
+
+    guard let primary = NSScreen.screens.first else {
+      positionNearMouse()
+      return
+    }
+
+    let caretBottomInCocoa = primary.frame.maxY - axRect.origin.y - axRect.height
+    var origin = NSPoint(x: axRect.origin.x, y: caretBottomInCocoa - frame.height - 8)
+
+    // A caret near the bottom of a display would put the panel off it, so flip above the line.
+    let screen = NSScreen.screens.first { $0.frame.contains(NSPoint(x: origin.x, y: caretBottomInCocoa)) }
+    if let screen, origin.y < screen.visibleFrame.minY {
+      origin.y = caretBottomInCocoa + axRect.height + 8
+    }
+    if let screen {
+      origin.x = min(origin.x, screen.visibleFrame.maxX - frame.width - 8)
+      origin.x = max(origin.x, screen.visibleFrame.minX + 8)
+    }
+
+    setFrameOrigin(origin)
   }
 
   private func positionNearMouse() {

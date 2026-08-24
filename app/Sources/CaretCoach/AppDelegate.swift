@@ -17,22 +17,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
   private let checker = Checker()
   private let panel = CorrectionPanel()
+  private let watcher = LiveWatcher()
 
   private var correctHotkey: Hotkey?
+  private var reportHotkey: Hotkey?
   private var acceptHotkey: Hotkey?
   private var dismissHotkey: Hotkey?
 
-  /// Set while a suggestion is on screen, so accepting knows what to write and where.
-  private var pending: (element: AXUIElement, corrected: String)?
+  private var watching = false
 
   func applicationDidFinishLaunching(_ notification: Notification) {
     statusItem.button?.title = "✎"
     rebuildMenu()
 
-    panel.onClose = { [weak self] in
-      self?.pending = nil
-      self?.releaseAcceptHotkeys()
-    }
+    panel.onClose = { [weak self] in self?.releaseAcceptHotkeys() }
 
     if !FocusedText.isPermitted {
       FocusedText.requestPermission()
@@ -43,6 +41,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
     if correctHotkey == nil {
       statusItem.button?.title = "✎!"
+    }
+
+    // A hotkey rather than a menu item: opening the status menu moves focus to the menu, so the
+    // field we want to describe would no longer be the focused one.
+    reportHotkey = Hotkey(key: kVK_ANSI_R, modifiers: optionKey | cmdKey) { [weak self] in
+      self?.reportFocus()
+    }
+
+    watcher.onFinding = { [weak self] finding in self?.present(finding) }
+  }
+
+  /// Registration fails silently when another app already owns the combination, which is worth
+  /// saying out loud rather than leaving the key looking broken.
+  private var hotkeyTrouble: String? {
+    switch (correctHotkey == nil, reportHotkey == nil) {
+    case (true, true): "⌥⌘G and ⌥⌘R are both taken by another app"
+    case (true, false): "⌥⌘G is taken by another app"
+    case (false, true): "⌥⌘R is taken by another app"
+    case (false, false): nil
     }
   }
 
@@ -59,9 +76,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     permissionItem.target = self
     menu.addItem(permissionItem)
 
+    if let hotkeyTrouble {
+      menu.addItem(withTitle: hotkeyTrouble, action: nil, keyEquivalent: "")
+    }
+
     menu.addItem(.separator())
+
+    let watchItem = NSMenuItem(
+      title: "Watch Notes as I type", action: #selector(toggleWatching), keyEquivalent: "")
+    watchItem.target = self
+    watchItem.state = watching ? .on : .off
+    menu.addItem(watchItem)
+
     menu.addItem(withTitle: "Correct selection   ⌥⌘G", action: #selector(correctSelection), keyEquivalent: "")
       .target = self
+    menu.addItem(withTitle: "Report focused field   ⌥⌘R", action: #selector(reportFocus), keyEquivalent: "")
+      .target = self
+
     menu.addItem(.separator())
     menu.addItem(withTitle: "Quit Caret Coach", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
 
@@ -78,7 +109,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
       URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!)
   }
 
-  // MARK: - correcting
+  @objc private func toggleWatching() {
+    watching.toggle()
+    if watching {
+      watcher.start()
+    } else {
+      watcher.stop()
+      panel.close()
+    }
+    statusItem.button?.title = watching ? "✎●" : "✎"
+    rebuildMenu()
+  }
+
+  // MARK: - the field report
+
+  @objc private func reportFocus() {
+    panel.showMessage(focusReport())
+  }
+
+  private func focusReport() -> String {
+    guard let found = FocusedText.describeFocus() else { return "Nothing is focused." }
+
+    let caret = found.caretOnScreen.map {
+      "at \(Int($0.origin.x)), \(Int($0.origin.y))  \(Int($0.width))×\(Int($0.height))"
+    } ?? "NOT AVAILABLE"
+
+    return """
+      \(found.app) — \(found.role)\(found.subrole.map { " / \($0)" } ?? "")
+      text: \(found.characters.map { "\($0) chars" } ?? "not readable")
+      caret range: \(found.caretRange.map { "\($0.location), length \($0.length)" } ?? "not readable")
+      caret on screen: \(caret)
+      writable: \(found.writable ? "yes" : "no")
+      """
+  }
+
+  // MARK: - correcting a selection, on request
 
   @objc private func correctSelection() {
     rebuildMenu()
@@ -94,13 +159,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     } catch FocusedText.Trouble.secureField {
       panel.showMessage("That is a password field. Caret Coach does not read those.")
       return
-    } catch FocusedText.Trouble.nothingSelected(let app) {
-      panel.showMessage("Nothing is selected in \(app). Select some text, then press ⌥⌘G.")
+    } catch FocusedText.Trouble.nothingSelected {
+      // Nothing selected is the moment the field report is worth reading, so it comes with one
+      // rather than needing a separate hotkey.
+      panel.showMessage("Select some text, then press ⌥⌘G.\n\n" + focusReport())
       return
     } catch FocusedText.Trouble.selectionUnavailable(let app, let role) {
       panel.showMessage(
-        "\(app) does not expose the text in its \(role), so Caret Coach cannot read it. "
-          + "This is the limit the plan expected for apps that are not native text views.")
+        "\(app) does not expose the text in its \(role), so Caret Coach cannot read it.")
       return
     } catch {
       panel.showMessage("No text field is focused. Click into one first.")
@@ -116,32 +182,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
       // Selected text is deliberate, so it is judged as written rather than as a half-typed clause.
       result = try await checker.corrections(in: selection.text, mayBeIncomplete: false)
     } catch LanguageToolChecker.Trouble.serverNotRunning {
-      await MainActor.run {
-        panel.showMessage("The checker is not running. Start it with: brew services start languagetool")
-      }
+      panel.showMessage("The checker is not running. Start it with: brew services start languagetool")
       return
     } catch {
-      await MainActor.run { panel.showMessage("The checker did not answer.") }
+      panel.showMessage("The checker did not answer.")
       return
     }
 
-    await MainActor.run { present(result, for: selection) }
-  }
-
-  @MainActor
-  private func present(
-    _ result: CorrectionResult, for selection: (text: String, element: AXUIElement, app: String)
-  ) {
     guard !result.corrections.isEmpty else {
       panel.showMessage("Nothing wrong with that.")
       return
     }
 
     let corrected = Self.apply(result.corrections, to: selection.text)
-    pending = (selection.element, corrected)
-
-    panel.show(corrections: result.corrections, in: selection.text) { [weak self] in
-      self?.acceptPending()
+    panel.show(corrections: result.corrections, caret: nil) { [weak self] in
+      try? FocusedText.replaceSelection(in: selection.element, with: corrected)
+      self?.releaseAcceptHotkeys()
     }
     installAcceptHotkeys()
   }
@@ -155,30 +211,50 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         correction.offset >= 0,
         correction.offset + correction.length <= characters.count
       else { continue }
-      let replacement = Array(correction.replacement.utf16)
       characters.replaceSubrange(
-        correction.offset..<(correction.offset + correction.length), with: replacement)
+        correction.offset..<(correction.offset + correction.length),
+        with: Array(correction.replacement.utf16))
     }
     return String(decoding: characters, as: UTF16.self)
   }
 
-  private func acceptPending() {
-    guard let pending else { return }
-    try? FocusedText.replaceSelection(in: pending.element, with: pending.corrected)
-    self.pending = nil
-    releaseAcceptHotkeys()
+  // MARK: - correcting as you type
+
+  private func present(_ finding: LiveWatcher.Finding) {
+    panel.show(corrections: finding.corrections, caret: finding.caret) { [weak self] in
+      self?.applyLive(finding)
+      self?.releaseAcceptHotkeys()
+    }
+    installAcceptHotkeys()
   }
+
+  /// Each span is replaced in place, back to front, and only after checking that the words still
+  /// sit where they did — you may have carried on typing since the suggestion appeared.
+  private func applyLive(_ finding: LiveWatcher.Finding) {
+    for correction in finding.corrections.sorted(by: { $0.offset > $1.offset }) {
+      let start = finding.clause.offset + correction.offset
+      guard
+        let current = FocusedText.value(of: finding.element),
+        FocusedText.text(in: current, at: start, length: correction.length) == correction.original
+      else { continue }
+
+      try? FocusedText.replace(
+        in: finding.element, offset: start, length: correction.length,
+        with: correction.replacement)
+    }
+  }
+
+  // MARK: - the keys the panel borrows
 
   /// ⌥⏎ and esc belong to the app only while the panel is up, so they are never taken away from
   /// whatever you are typing in.
   private func installAcceptHotkeys() {
+    guard acceptHotkey == nil else { return }
     acceptHotkey = Hotkey(key: kVK_Return, modifiers: optionKey) { [weak self] in
       self?.panel.acceptFromHotkey()
     }
     dismissHotkey = Hotkey(key: kVK_Escape, modifiers: 0) { [weak self] in
-      self?.pending = nil
       self?.panel.close()
-      self?.releaseAcceptHotkeys()
     }
   }
 
