@@ -24,6 +24,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   private var reportHotkey: Hotkey?
   private var acceptHotkey: Hotkey?
   private var dismissHotkey: Hotkey?
+  private var choiceHotkeys: [Hotkey] = []
 
   private var watching = false
 
@@ -84,10 +85,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     menu.addItem(.separator())
 
     let watchItem = NSMenuItem(
-      title: "Watch Notes as I type", action: #selector(toggleWatching), keyEquivalent: "")
+      title: "Watch as I type", action: #selector(toggleWatching), keyEquivalent: "")
     watchItem.target = self
     watchItem.state = watching ? .on : .off
     menu.addItem(watchItem)
+
+    if watching {
+      menu.addItem(withTitle: "   \(watcher.state)", action: nil, keyEquivalent: "")
+    }
+
+    let oracleItem = NSMenuItem(
+      title: "Ask the model about misspellings", action: #selector(toggleOracle), keyEquivalent: "")
+    oracleItem.target = self
+    oracleItem.state = watcher.asksTheModel ? .on : .off
+    menu.addItem(oracleItem)
 
     menu.addItem(withTitle: "Correct selection   ⌥⌘G", action: #selector(correctSelection), keyEquivalent: "")
       .target = self
@@ -112,6 +123,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     FocusedText.requestPermission()
     NSWorkspace.shared.open(
       URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!)
+  }
+
+  @objc private func toggleOracle() {
+    watcher.asksTheModel.toggle()
+    rebuildMenu()
   }
 
   @objc private func toggleWatching() {
@@ -139,12 +155,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
       "at \(Int($0.origin.x)), \(Int($0.origin.y))  \(Int($0.width))×\(Int($0.height))"
     } ?? "NOT AVAILABLE"
 
+    let field = found.fieldOnScreen.map {
+      "at \(Int($0.origin.x)), \(Int($0.origin.y))  \(Int($0.width))×\(Int($0.height))"
+    } ?? "NOT AVAILABLE"
+
+    let displays = NSScreen.screens.map {
+      "\(Int($0.frame.origin.x)),\(Int($0.frame.origin.y)) \(Int($0.frame.width))×\(Int($0.frame.height))"
+    }
+    let atOrigin = NSScreen.screens.first(where: { $0.frame.origin == .zero }) != nil
+
     return """
       \(found.app) — \(found.role)\(found.subrole.map { " / \($0)" } ?? "")
       text: \(found.characters.map { "\($0) chars" } ?? "not readable")
       caret range: \(found.caretRange.map { "\($0.location), length \($0.length)" } ?? "not readable")
       caret on screen: \(caret)
+      field on screen: \(field)
       writable: \(found.writable ? "yes" : "no")
+      displays: \(displays.joined(separator: "  |  "))
+      one at origin: \(atOrigin ? "yes" : "NO — that breaks the flip")
       """
   }
 
@@ -199,9 +227,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
       return
     }
 
+    panel.onChoose = { [weak self] index in
+      let chosen = result.corrections.map { correction in
+        Correction(
+          original: correction.original, replacement: Self.wording(correction, index),
+          rule: correction.rule, kind: correction.kind, ruleID: correction.ruleID,
+          offset: correction.offset, length: correction.length)
+      }
+      self?.write(Self.apply(chosen, to: selection.text), over: selection)
+      for correction in chosen { self?.log.record(correction, in: selection.app) }
+      self?.releaseAcceptHotkeys()
+    }
+
     let corrected = Self.apply(result.corrections, to: selection.text)
     panel.show(corrections: result.corrections, caret: nil) { [weak self] in
-      try? FocusedText.replaceSelection(in: selection.element, with: corrected)
+      self?.write(corrected, over: selection)
       // Only what you accepted is recorded. A suggestion you waved away is not a mistake you agree
       // you made, and counting it would teach you the wrong lesson.
       for correction in result.corrections {
@@ -210,6 +250,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
       self?.releaseAcceptHotkeys()
     }
     installAcceptHotkeys()
+  }
+
+  /// Writes over what you selected, pasting instead where the app refuses to be written to, and
+  /// saying so if neither works.
+  private func write(
+    _ text: String, over selection: (text: String, element: AXUIElement, app: String)
+  ) {
+    do {
+      try FocusedText.replaceSelection(in: selection.element, with: text)
+    } catch {
+      do {
+        try FocusedText.pasteOverSelection(with: text)
+      } catch {
+        panel.showMessage("\(selection.app) would not let the text be changed.")
+      }
+    }
   }
 
   /// Applies the corrections back to front, so replacing one span cannot shift the offsets of the
@@ -231,8 +287,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   // MARK: - correcting as you type
 
   private func present(_ finding: LiveWatcher.Finding) {
-    panel.show(corrections: finding.corrections, caret: finding.caret) { [weak self] in
-      self?.applyLive(finding)
+    panel.onChoose = { [weak self] index in
+      self?.applyLive(finding, choosing: index)
+      self?.releaseAcceptHotkeys()
+    }
+    panel.show(corrections: finding.corrections, caret: finding.caret, field: finding.field) {
+      [weak self] in
+      self?.applyLive(finding, choosing: 0)
       self?.releaseAcceptHotkeys()
     }
     installAcceptHotkeys()
@@ -240,18 +301,48 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
   /// Each span is replaced in place, back to front, and only after checking that the words still
   /// sit where they did — you may have carried on typing since the suggestion appeared.
-  private func applyLive(_ finding: LiveWatcher.Finding) {
+  private func applyLive(_ finding: LiveWatcher.Finding, choosing index: Int) {
+    var moved = 0
+    var refused = 0
+    var pasted = false
+    let before = FocusedText.value(of: finding.element)
+
     for correction in finding.corrections.sorted(by: { $0.offset > $1.offset }) {
       let start = finding.clause.offset + correction.offset
       guard
         let current = FocusedText.value(of: finding.element),
         FocusedText.text(in: current, at: start, length: correction.length) == correction.original
-      else { continue }
+      else {
+        moved += 1
+        continue
+      }
 
-      try? FocusedText.replace(
-        in: finding.element, offset: start, length: correction.length,
-        with: correction.replacement)
-      log.record(correction, in: finding.app)
+      do {
+        let how = try FocusedText.replace(
+          in: finding.element, offset: start, length: correction.length,
+          with: Self.wording(correction, index))
+        if how == .pasted { pasted = true }
+        log.record(correction, in: finding.app)
+      } catch {
+        refused += 1
+      }
+    }
+
+    // A paste is a keystroke sent into another app, and nothing reports whether it landed. The only
+    // way to know is to look at the text a moment later.
+    if pasted {
+      DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+        guard FocusedText.value(of: finding.element) == before else { return }
+        self?.panel.showMessage("\(finding.app) would not accept the change.")
+      }
+    }
+
+    // Saying nothing when a correction did not land is the worst of the options: it looks like the
+    // keystroke was not registered at all.
+    if refused > 0 {
+      panel.showMessage("\(finding.app) would not let the text be changed.")
+    } else if moved > 0, moved == finding.corrections.count {
+      panel.showMessage("The text moved while the suggestion was up, so nothing was changed.")
     }
   }
 
@@ -291,12 +382,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     dismissHotkey = Hotkey(key: kVK_Escape, modifiers: 0) { [weak self] in
       self?.panel.close()
     }
+
+    // Option and a digit, not a bare digit: while the panel is up you are still typing, and a
+    // plain "2" has to remain a "2".
+    // Five, to match the five wordings the panel can show.
+    for (index, key) in [kVK_ANSI_1, kVK_ANSI_2, kVK_ANSI_3, kVK_ANSI_4, kVK_ANSI_5].enumerated() {
+      let hotkey = Hotkey(
+        key: key, modifiers: optionKey,
+        action: { [weak self] in self?.panel.chooseFromHotkey(index) })
+      if let hotkey { choiceHotkeys.append(hotkey) }
+    }
   }
 
   private func releaseAcceptHotkeys() {
     acceptHotkey?.stop()
     dismissHotkey?.stop()
+    choiceHotkeys.forEach { $0.stop() }
     acceptHotkey = nil
     dismissHotkey = nil
+    choiceHotkeys = []
+  }
+
+  /// The wording the writer picked: index 0 is the suggestion shown, then its alternatives.
+  private static func wording(_ correction: Correction, _ index: Int) -> String {
+    guard index > 0 else { return correction.replacement }
+    guard index - 1 < correction.alternatives.count else { return correction.replacement }
+    return correction.alternatives[index - 1]
   }
 }

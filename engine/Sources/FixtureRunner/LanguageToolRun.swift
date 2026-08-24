@@ -40,6 +40,9 @@ func runLanguageTool(personalRules: Bool) async {
       let tag = outcome.extra.contains(correction) ? " ~" : "  "
       print("      \(tag) \(padded(correction.kind.slug, 12)) \(padded(correction.ruleID ?? "-", 26)) “\(correction.original)” → “\(correction.replacement)”")
       print("                      \(correction.rule)")
+      if !correction.alternatives.isEmpty {
+        print("                      or: \(correction.alternatives.joined(separator: " · "))")
+      }
     }
     for missed in outcome.missed { print("      -- missed: “\(missed)”") }
     for (correction, reason) in result.discarded {

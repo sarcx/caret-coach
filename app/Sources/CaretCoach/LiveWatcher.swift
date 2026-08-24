@@ -4,8 +4,8 @@ import CorrectionEngine
 
 /// Watches the field you are typing in and reports the clause behind the caret once you pause.
 ///
-/// Only the apps on the allow list are watched. Day one that is Notes alone — not a limitation of
-/// the mechanism but a decision to earn each app rather than assume it.
+/// Every app is watched except those `WatchPolicy` rules out, and within an app only the fields
+/// that hold prose. Reaching everywhere means the filtering has to be right, not the list.
 @MainActor
 final class LiveWatcher {
   struct Finding {
@@ -15,15 +15,23 @@ final class LiveWatcher {
     let element: AXUIElement
     /// Screen rectangle of the caret, in accessibility coordinates.
     let caret: CGRect?
+    /// The field's own rectangle, for apps that cannot say where the caret is.
+    let field: CGRect?
     let app: String
   }
 
   var onFinding: ((Finding) -> Void)?
   var onNothing: (() -> Void)?
 
-  private let checker = Checker()
-  private let allowedBundleIDs: Set<String>
+  private var checker = Checker()
   private let pause: Duration
+
+  /// Whether misspellings get a second opinion from the on-device model. Measured as helping in
+  /// one case out of six, so it is the writer's choice rather than a default.
+  var asksTheModel: Bool {
+    get { checker.asksTheModel }
+    set { checker.asksTheModel = newValue }
+  }
 
   private var observer: AXObserver?
   private var observedPID: pid_t?
@@ -32,10 +40,13 @@ final class LiveWatcher {
   private var lastChecked = ""
   private var appName = ""
 
-  init(allowing bundleIDs: Set<String> = ["com.apple.Notes"], pause: Duration = .milliseconds(350)) {
-    allowedBundleIDs = bundleIDs
+  init(pause: Duration = .milliseconds(350)) {
     self.pause = pause
   }
+
+  /// The app being watched right now, or why it is not being watched. Shown in the menu, because
+  /// silence is otherwise indistinguishable from a broken app.
+  private(set) var state = "not watching"
 
   var isRunning: Bool { observer != nil || activationObserver != nil }
   private var activationObserver: NSObjectProtocol?
@@ -68,20 +79,31 @@ final class LiveWatcher {
   private func follow(_ app: NSRunningApplication?) {
     detach()
 
-    guard
-      let app,
-      let bundleID = app.bundleIdentifier,
-      allowedBundleIDs.contains(bundleID)
-    else { return }
+    guard let app, let bundleID = app.bundleIdentifier else {
+      state = "no app in front"
+      return
+    }
+    guard WatchPolicy.shouldWatch(app) else {
+      state = "\(app.localizedName ?? bundleID): not watched, by policy"
+      return
+    }
+
+    // Chromium and Electron only build an accessibility tree when asked. Worth asking before
+    // registering for notifications that would otherwise never arrive.
+    WatchPolicy.coaxAccessibility(from: app)
 
     var created: AXObserver?
     guard AXObserverCreate(app.processIdentifier, liveWatcherCallback, &created) == .success,
       let created
-    else { return }
+    else {
+      state = "\(app.localizedName ?? bundleID): cannot be observed"
+      return
+    }
 
     observer = created
     observedPID = app.processIdentifier
     appName = app.localizedName ?? bundleID
+    state = "watching \(appName)"
 
     let appElement = AXUIElementCreateApplication(app.processIdentifier)
     let refcon = Unmanaged.passUnretained(self).toOpaque()
@@ -150,7 +172,7 @@ final class LiveWatcher {
 
   private func check() async {
     guard let element = watchedElement else { return }
-    guard !FocusedText.isSecure(element) else { return }
+    guard WatchPolicy.isWorthWatching(element) else { return }
 
     guard
       let text = FocusedText.value(of: element),
@@ -173,12 +195,22 @@ final class LiveWatcher {
       return
     }
 
+    // Asking the model happens after the check, not inside it, so a suggestion that costs 13 ms
+    // is never held up by one that costs 150.
+    //
+    // It gets the sentence as far as the caret, including the half-typed word the checker itself
+    // ignores. Judging "whach me as i" leaves out exactly the context that makes "watch" obvious,
+    // and this component is only worth having for its reading of the sentence.
+    let context = ClauseWindow.sentence(in: text, caretAt: caret) ?? window.text
+    let corrections = await checker.betterSpellings(for: result.corrections, in: context)
+
     onFinding?(
       Finding(
-        corrections: result.corrections,
+        corrections: corrections,
         clause: window,
         element: element,
         caret: FocusedText.caretRect(of: element),
+        field: FocusedText.frame(of: element),
         app: appName))
   }
 }

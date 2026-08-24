@@ -15,6 +15,25 @@ public enum ClauseWindow {
   /// Characters that end a clause. A newline counts: in a note, each line is its own thought.
   private static let boundaries: Set<UInt16> = Set(".!?\n\r".utf16)
 
+  /// The whole sentence up to the caret, half-typed word and all. The checker wants the clause
+  /// without that word, because it is not a mistake yet; anything judging what the sentence means
+  /// wants every word there is.
+  public static func sentence(in text: String, caretAt caret: Int) -> String? {
+    let units = Array(text.utf16)
+    guard caret >= 0, caret <= units.count else { return nil }
+
+    var start = caret
+    while start > 0, !boundaries.contains(units[start - 1]) {
+      start -= 1
+    }
+    while start < caret, units[start] == 32 {
+      start += 1
+    }
+    guard start < caret else { return nil }
+
+    return String(decoding: units[start..<caret], as: UTF16.self)
+  }
+
   public static func clause(in text: String, caretAt caret: Int) -> Window? {
     let units = Array(text.utf16)
     guard caret >= 0, caret <= units.count else { return nil }

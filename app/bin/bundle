@@ -5,7 +5,9 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
-CONFIG="${1:-debug}"
+# Release by default. Scanning the system dictionary for near misses is a tight loop over a
+# quarter of a million words, and a debug build turns 60 milliseconds into 1100.
+CONFIG="${1:-release}"
 APP="build/CaretCoach.app"
 
 swift build -c "$CONFIG"

@@ -32,6 +32,13 @@ let fixtures: [Fixture] = [
     shape: .sentence,
     mustFlag: ["latenacy"]),
 
+  // "whach" is one edit from "which" and two from "watch". LanguageTool's speller therefore never
+  // offers the word actually meant, which is why Apple's contextual speller gets a say.
+  Fixture(
+    text: "whach me as i type",
+    shape: .sentence,
+    mustFlag: ["whach", "i"]),
+
   Fixture(
     text: "I have a question about the invoice, can you help me with it?",
     shape: .sentence,

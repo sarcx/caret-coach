@@ -84,6 +84,16 @@ do {
   exit(2)
 }
 
+if CommandLine.arguments.contains("--spellers") {
+  await runSpellerBreakdown()
+  exit(0)
+}
+
+if CommandLine.arguments.contains("--oracle") {
+  await runOracleChecks()
+  exit(0)
+}
+
 // Pure logic, no server and no model needed.
 if CommandLine.arguments.contains("--clauses") {
   exit(runClauseChecks() ? 0 : 1)

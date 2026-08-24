@@ -13,6 +13,9 @@ enum FocusedText {
     /// A password field. Never read, never corrected, no matter what is selected in it.
     case secureField
     case couldNotWrite
+    /// The field would not let us select the characters to replace, so there is nowhere safe to
+    /// put the correction.
+    case couldNotSelect
   }
 
   static var isPermitted: Bool {
@@ -57,18 +60,67 @@ enum FocusedText {
     guard code == .success else { throw Trouble.couldNotWrite }
   }
 
+  enum Written {
+    case directly
+    /// Written through the clipboard, which cannot be confirmed on the spot — a synthetic keystroke
+    /// is delivered later, and nothing reports back.
+    case pasted
+  }
+
   /// Replaces one span of a field without touching the rest: select those characters, then write
   /// over the selection.
-  static func replace(in element: AXUIElement, offset: Int, length: Int, with replacement: String) throws {
+  ///
+  /// The write is checked rather than trusted. Chromium answers `AXSelectedText` with success and
+  /// then does nothing, which looks identical to a keystroke that never arrived — so the text is
+  /// read back, and if it did not change, the characters are pasted over the selection instead.
+  @discardableResult
+  static func replace(
+    in element: AXUIElement, offset: Int, length: Int, with replacement: String
+  ) throws -> Written {
     var range = CFRange(location: offset, length: length)
     guard let asValue = AXValueCreate(.cfRange, &range) else { throw Trouble.couldNotWrite }
 
     guard
       AXUIElementSetAttributeValue(element, kAXSelectedTextRangeAttribute as CFString, asValue)
         == .success
-    else { throw Trouble.couldNotWrite }
+    else { throw Trouble.couldNotSelect }
 
-    try replaceSelection(in: element, with: replacement)
+    let before = value(of: element)
+    try? replaceSelection(in: element, with: replacement)
+
+    if value(of: element) != before { return .directly }
+
+    try pasteOverSelection(with: replacement)
+    return .pasted
+  }
+
+  /// The fallback for apps that will not be written to. It goes through the clipboard, so what was
+  /// on it is put back afterwards.
+  static func pasteOverSelection(with replacement: String) throws {
+    let pasteboard = NSPasteboard.general
+    let saved = pasteboard.string(forType: .string)
+
+    pasteboard.clearContents()
+    pasteboard.setString(replacement, forType: .string)
+
+    guard let source = CGEventSource(stateID: .hidSystemState) else { throw Trouble.couldNotWrite }
+    let v: CGKeyCode = 9  // kVK_ANSI_V
+
+    let down = CGEvent(keyboardEventSource: source, virtualKey: v, keyDown: true)
+    down?.flags = .maskCommand
+    let up = CGEvent(keyboardEventSource: source, virtualKey: v, keyDown: false)
+    up?.flags = .maskCommand
+
+    down?.post(tap: .cghidEventTap)
+    up?.post(tap: .cghidEventTap)
+
+    // Long enough for the paste to be read before the clipboard goes back to what it held.
+    if let saved {
+      DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+        pasteboard.clearContents()
+        pasteboard.setString(saved, forType: .string)
+      }
+    }
   }
 
   /// The characters at a UTF-16 range, or nil when the range no longer fits — which is how we tell
@@ -88,6 +140,8 @@ enum FocusedText {
     let characters: Int?
     let caretRange: (location: Int, length: Int)?
     let caretOnScreen: CGRect?
+    /// The field's own rectangle, used when the caret's is unavailable.
+    let fieldOnScreen: CGRect?
     let writable: Bool
   }
 
@@ -106,9 +160,8 @@ enum FocusedText {
       subrole: attribute(element, kAXSubroleAttribute) as? String,
       characters: text?.count,
       caretRange: range.map { (Int($0.location), Int($0.length)) },
-      caretOnScreen: range.flatMap {
-        bounds(element, for: CFRange(location: $0.location, length: max($0.length, 1)))
-      },
+      caretOnScreen: caretRect(of: element),
+      fieldOnScreen: frame(of: element),
       writable: settable.boolValue)
   }
 
@@ -126,16 +179,60 @@ enum FocusedText {
     selectedRange(element).map { Int($0.location) }
   }
 
-  /// The caret's rectangle in accessibility coordinates. Asked for as a zero-length range first:
-  /// some fields answer that with a caret-thin rect, while a one-character range can return the
-  /// whole line when the caret sits at the end of one.
+  /// The caret's rectangle in accessibility coordinates, or nil when no answer is worth using.
+  ///
+  /// Three ranges are tried, because fields disagree about what they will measure: an empty range
+  /// at the caret, the character after it, and the character before it. Each answer is checked
+  /// rather than trusted — Slack replies to the first with a zero-sized rectangle at (0, 1117),
+  /// which converts to the bottom-left corner of the main display and is where the panel went.
   static func caretRect(of element: AXUIElement) -> CGRect? {
     guard let range = selectedRange(element) else { return nil }
-    return bounds(element, for: CFRange(location: range.location, length: 0))
-      ?? bounds(element, for: CFRange(location: range.location, length: 1))
+
+    let attempts = [
+      CFRange(location: range.location, length: 0),
+      CFRange(location: range.location, length: 1),
+      CFRange(location: max(range.location - 1, 0), length: 1),
+    ]
+
+    for attempt in attempts {
+      if let rect = bounds(element, for: attempt), isUsable(rect) { return rect }
+    }
+    return nil
+  }
+
+  /// A caret has height. Width may be zero — that is what a caret is — but a rectangle with no
+  /// height at all is the field declining to answer.
+  private static func isUsable(_ rect: CGRect) -> Bool {
+    rect.height > 1
+      && rect.origin.x.isFinite && rect.origin.y.isFinite
+      && rect.width.isFinite && rect.height.isFinite
+  }
+
+  /// The text field's own rectangle on screen. Where an app cannot say where the caret is —
+  /// Chromium generally cannot — this is a far better place to hang the panel than the mouse
+  /// pointer, which may be anywhere at all.
+  static func frame(of element: AXUIElement) -> CGRect? {
+    guard
+      let positionValue = asValue(attribute(element, kAXPositionAttribute)),
+      let sizeValue = asValue(attribute(element, kAXSizeAttribute))
+    else { return nil }
+
+    var origin = CGPoint.zero
+    var size = CGSize.zero
+    guard
+      AXValueGetValue(positionValue, .cgPoint, &origin),
+      AXValueGetValue(sizeValue, .cgSize, &size)
+    else { return nil }
+
+    return CGRect(origin: origin, size: size)
   }
 
   // MARK: - plumbing
+
+  private static func asValue(_ raw: CFTypeRef?) -> AXValue? {
+    guard let raw, CFGetTypeID(raw) == AXValueGetTypeID() else { return nil }
+    return (raw as! AXValue)
+  }
 
   private static func selectedRange(_ element: AXUIElement) -> CFRange? {
     guard

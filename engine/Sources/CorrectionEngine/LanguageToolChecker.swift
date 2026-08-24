@@ -46,6 +46,8 @@ public struct LanguageToolChecker: Sendable {
       return Correction(
         original: span,
         replacement: replacement,
+        // Three is enough to choose from and few enough to read without stopping to think.
+        alternatives: match.replacements.dropFirst().prefix(3).map(\.value),
         rule: Explanation.short(match.message),
         kind: Self.kind(for: match.rule),
         ruleID: match.rule.id,

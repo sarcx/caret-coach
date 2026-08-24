@@ -6,6 +6,11 @@ import CorrectionEngine
 final class CorrectionPanel: NSPanel {
   private let stack = NSStackView()
   private var onAccept: (() -> Void)?
+  private var showsChoices = false
+
+  /// Called with the index of the chosen wording: 0 for the suggestion shown, then its
+  /// alternatives in order.
+  var onChoose: ((Int) -> Void)?
 
   /// Called however the panel goes away — accepted, dismissed, or closed with the button — so the
   /// keys it borrowed are always given back.
@@ -56,8 +61,12 @@ final class CorrectionPanel: NSPanel {
     onClose?()
   }
 
-  func show(corrections: [Correction], caret: CGRect?, accept: @escaping () -> Void) {
+  func show(
+    corrections: [Correction], caret: CGRect?, field: CGRect? = nil,
+    accept: @escaping () -> Void
+  ) {
     onAccept = accept
+    showsChoices = corrections.count == 1
     stack.setViews([], in: .top)
 
     stack.addView(heading(corrections.count == 1 ? "1 to fix" : "\(corrections.count) to fix"), in: .top)
@@ -66,8 +75,13 @@ final class CorrectionPanel: NSPanel {
     }
     stack.addView(footer(), in: .top)
 
+    // The caret if the app knows where it is; otherwise the field it is in, which is still beside
+    // what you are writing. The mouse pointer is the last resort, and it is a poor one — it may be
+    // on another screen entirely.
     if let caret {
       position(underCaret: caret)
+    } else if let field {
+      position(underCaret: field)
     } else {
       positionNearMouse()
     }
@@ -94,6 +108,12 @@ final class CorrectionPanel: NSPanel {
   func acceptFromHotkey() {
     guard let onAccept else { return }
     onAccept()
+    close()
+  }
+
+  func chooseFromHotkey(_ index: Int) {
+    guard showsChoices, let onChoose else { return }
+    onChoose(index)
     close()
   }
 
@@ -131,7 +151,22 @@ final class CorrectionPanel: NSPanel {
     ruleLabel.textColor = .secondaryLabelColor
     ruleLabel.preferredMaxLayoutWidth = 360
 
-    let column = NSStackView(views: [changeLabel, ruleLabel])
+    var views: [NSView] = [changeLabel, ruleLabel]
+
+    // Only offered when there is a single correction on screen: the number keys would otherwise be
+    // ambiguous about which of several findings they applied to.
+    if showsChoices, !correction.alternatives.isEmpty {
+      let choices = correction.alternatives.enumerated()
+        .map { "⌥\($0.offset + 2) \($0.element)" }
+        .joined(separator: "    ")
+
+      let label = NSTextField(labelWithString: "⌥1 \(correction.replacement)    \(choices)")
+      label.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
+      label.textColor = .labelColor
+      views.append(label)
+    }
+
+    let column = NSStackView(views: views)
     column.orientation = .vertical
     column.alignment = .leading
     column.spacing = 2
@@ -163,23 +198,33 @@ final class CorrectionPanel: NSPanel {
     let size = stack.fittingSize
     setContentSize(NSSize(width: max(size.width, 380), height: size.height))
 
-    guard let primary = NSScreen.screens.first else {
+    // The flip is measured from the display at the origin, found rather than assumed: the
+    // accessibility API counts downward from that display's top-left corner, and
+    // `NSScreen.screens.first` is not reliably that display.
+    guard let atOrigin = NSScreen.screens.first(where: { $0.frame.origin == .zero }) ?? NSScreen.main
+    else {
       positionNearMouse()
       return
     }
 
-    let caretBottomInCocoa = primary.frame.maxY - axRect.origin.y - axRect.height
-    var origin = NSPoint(x: axRect.origin.x, y: caretBottomInCocoa - frame.height - 8)
+    let topInCocoa = atOrigin.frame.maxY - axRect.origin.y
+    let bottomInCocoa = topInCocoa - axRect.height
+    let anchor = NSPoint(x: axRect.origin.x, y: bottomInCocoa)
 
-    // A caret near the bottom of a display would put the panel off it, so flip above the line.
-    let screen = NSScreen.screens.first { $0.frame.contains(NSPoint(x: origin.x, y: caretBottomInCocoa)) }
-    if let screen, origin.y < screen.visibleFrame.minY {
-      origin.y = caretBottomInCocoa + axRect.height + 8
+    // Whichever display the anchor lands on, with a real fallback: when the point belongs to no
+    // display, leaving the window unclamped lets AppKit drop it anywhere on screen.
+    let screen = NSScreen.screens.first { $0.frame.contains(anchor) } ?? NSScreen.main ?? atOrigin
+    let usable = screen.visibleFrame
+
+    var origin = NSPoint(x: anchor.x, y: bottomInCocoa - frame.height - 8)
+
+    // Below the line normally; above it when there is no room underneath.
+    if origin.y < usable.minY {
+      origin.y = topInCocoa + 8
     }
-    if let screen {
-      origin.x = min(origin.x, screen.visibleFrame.maxX - frame.width - 8)
-      origin.x = max(origin.x, screen.visibleFrame.minX + 8)
-    }
+
+    origin.x = min(max(origin.x, usable.minX + 8), usable.maxX - frame.width - 8)
+    origin.y = min(max(origin.y, usable.minY + 8), usable.maxY - frame.height - 8)
 
     setFrameOrigin(origin)
   }

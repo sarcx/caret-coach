@@ -18,6 +18,10 @@ public struct Correction: Sendable, Equatable {
   public let original: String
   /// What that span should say instead.
   public let replacement: String
+  /// Other candidates, best first. A speller ranks by spelling, not by meaning: "whach" is one
+  /// edit from "which" and two from "watch", so the top answer is often not the intended word.
+  /// Offering the runners-up is more honest than guessing.
+  public let alternatives: [String]
   /// One sentence naming the rule, for the writer to read.
   public let rule: String
   public let kind: CorrectionKind
@@ -32,11 +36,12 @@ public struct Correction: Sendable, Equatable {
   public let length: Int
 
   public init(
-    original: String, replacement: String, rule: String, kind: CorrectionKind,
-    ruleID: String? = nil, offset: Int, length: Int
+    original: String, replacement: String, alternatives: [String] = [], rule: String,
+    kind: CorrectionKind, ruleID: String? = nil, offset: Int, length: Int
   ) {
     self.original = original
     self.replacement = replacement
+    self.alternatives = alternatives
     self.rule = rule
     self.kind = kind
     self.ruleID = ruleID
