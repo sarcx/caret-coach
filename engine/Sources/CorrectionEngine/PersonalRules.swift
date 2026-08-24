@@ -56,21 +56,21 @@ public struct PersonalRules: Sendable {
       id: "BG_SUBJECT_AFTER_THAT",
       pattern: #"\b(that|which)\s+(it|they|he|she)\s+([a-z]+(?:s|ed|ing))\b"#,
       replacement: "$1 $3",
-      explanation: "‘that’ and ‘which’ are already the subject, so English does not add a pronoun after them.",
+      explanation: "‘that’ is already the subject. Drop the pronoun.",
       kind: .phrasing),
 
     Rule(
       id: "BG_BARE_INFINITIVE",
       pattern: #"\b(want|wants|wanted|need|needs|needed|would like|try|tried|plan|planned|hope|hoped|forget|forgot)\s+(\#(bareInfinitives))\b"#,
       replacement: "$1 to $2",
-      explanation: "‘want’, ‘need’ and ‘try’ take an infinitive with ‘to’. Only modals — can, must, will — drop it.",
+      explanation: "‘want’ takes ‘to’. Only can, must and will go without it.",
       kind: .verbForm),
 
     Rule(
       id: "BG_ADVERB_BEFORE_SUBJECT",
       pattern: #"\b(\#(frequencyAdverbs))\s+(I|we|you|they|he|she|it)\s+([a-z]+)\b"#,
       replacement: "$2 $1 $3",
-      explanation: "A frequency adverb goes after the subject in English: ‘I always forget’, not ‘Always I forget’.",
+      explanation: "The adverb goes after the subject: ‘I always forget’.",
       kind: .wordOrder,
       adjust: .lowercaseSecondWord),
 
@@ -78,7 +78,7 @@ public struct PersonalRules: Sendable {
       id: "BG_PAST_MARKER_PRESENT_TENSE",
       pattern: #"\b(am|are)\s+([a-z]+ing)\b"#,
       replacement: "was $2",
-      explanation: "A past time marker needs a past tense. ‘am …ing’ describes what is happening now.",
+      explanation: "‘Yesterday’ needs a past tense. ‘am …ing’ means now.",
       kind: .tense,
       requiresEarlier: #"(?i)\b(yesterday|last (week|month|year|night)|this morning|an hour ago|earlier)\b"#),
 
@@ -86,7 +86,7 @@ public struct PersonalRules: Sendable {
       id: "BG_SELF_COMPOUND",
       pattern: #"\bself\s+(assessment|employed|service|hosted|billing)\b"#,
       replacement: "self-$1",
-      explanation: "‘self’ joins the next word with a hyphen when the two act as one modifier.",
+      explanation: "‘self’ takes a hyphen.",
       kind: .spelling),
   ]
 

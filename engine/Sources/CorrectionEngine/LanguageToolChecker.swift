@@ -46,7 +46,7 @@ public struct LanguageToolChecker: Sendable {
       return Correction(
         original: span,
         replacement: replacement,
-        rule: match.message,
+        rule: Explanation.short(match.message),
         kind: Self.kind(for: match.rule),
         ruleID: match.rule.id,
         offset: match.offset,
