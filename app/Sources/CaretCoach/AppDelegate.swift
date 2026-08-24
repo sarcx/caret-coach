@@ -18,6 +18,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   private let checker = Checker()
   private let panel = CorrectionPanel()
   private let watcher = LiveWatcher()
+  private let log = CorrectionLog()
 
   private var correctHotkey: Hotkey?
   private var reportHotkey: Hotkey?
@@ -91,6 +92,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     menu.addItem(withTitle: "Correct selection   ⌥⌘G", action: #selector(correctSelection), keyEquivalent: "")
       .target = self
     menu.addItem(withTitle: "Report focused field   ⌥⌘R", action: #selector(reportFocus), keyEquivalent: "")
+      .target = self
+
+    menu.addItem(.separator())
+    menu.addItem(withTitle: "This week's mistakes", action: #selector(showWeek), keyEquivalent: "")
       .target = self
 
     menu.addItem(.separator())
@@ -197,6 +202,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let corrected = Self.apply(result.corrections, to: selection.text)
     panel.show(corrections: result.corrections, caret: nil) { [weak self] in
       try? FocusedText.replaceSelection(in: selection.element, with: corrected)
+      // Only what you accepted is recorded. A suggestion you waved away is not a mistake you agree
+      // you made, and counting it would teach you the wrong lesson.
+      for correction in result.corrections {
+        self?.log.record(correction, in: selection.app)
+      }
       self?.releaseAcceptHotkeys()
     }
     installAcceptHotkeys()
@@ -241,7 +251,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
       try? FocusedText.replace(
         in: finding.element, offset: start, length: correction.length,
         with: correction.replacement)
+      log.record(correction, in: finding.app)
     }
+  }
+
+  // MARK: - what you keep getting wrong
+
+  @objc private func showWeek() {
+    let since = Date().addingTimeInterval(-7 * 24 * 60 * 60)
+    let tallies = log.tallies(since: since)
+
+    guard !tallies.isEmpty else {
+      panel.showMessage("Nothing recorded in the last week.")
+      return
+    }
+
+    let lines = tallies.prefix(8).map { tally in
+      let times = tally.count == 1 ? "once" : "\(tally.count)×"
+      return "\(padded(times, 5)) \(tally.example.original) → \(tally.example.replacement)\n"
+        + "      \(tally.example.rule)"
+    }
+
+    panel.showMessage("This week\n\n" + lines.joined(separator: "\n"))
+  }
+
+  private func padded(_ text: String, _ width: Int) -> String {
+    text.count >= width ? text : text + String(repeating: " ", count: width - text.count)
   }
 
   // MARK: - the keys the panel borrows

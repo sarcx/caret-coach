@@ -15,6 +15,7 @@ final class LiveWatcher {
     let element: AXUIElement
     /// Screen rectangle of the caret, in accessibility coordinates.
     let caret: CGRect?
+    let app: String
   }
 
   var onFinding: ((Finding) -> Void)?
@@ -29,6 +30,7 @@ final class LiveWatcher {
   private var watchedElement: AXUIElement?
   private var work: Task<Void, Never>?
   private var lastChecked = ""
+  private var appName = ""
 
   init(allowing bundleIDs: Set<String> = ["com.apple.Notes"], pause: Duration = .milliseconds(350)) {
     allowedBundleIDs = bundleIDs
@@ -79,6 +81,7 @@ final class LiveWatcher {
 
     observer = created
     observedPID = app.processIdentifier
+    appName = app.localizedName ?? bundleID
 
     let appElement = AXUIElementCreateApplication(app.processIdentifier)
     let refcon = Unmanaged.passUnretained(self).toOpaque()
@@ -175,7 +178,8 @@ final class LiveWatcher {
         corrections: result.corrections,
         clause: window,
         element: element,
-        caret: FocusedText.caretRect(of: element)))
+        caret: FocusedText.caretRect(of: element),
+        app: appName))
   }
 }
 
