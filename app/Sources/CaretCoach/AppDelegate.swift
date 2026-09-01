@@ -2,6 +2,7 @@ import AppKit
 import ApplicationServices
 import Carbon.HIToolbox
 import CorrectionEngine
+import UniformTypeIdentifiers
 
 @main
 @MainActor
@@ -17,8 +18,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
   private let checker = Checker()
   private let panel = CorrectionPanel()
-  private let watcher = LiveWatcher()
   private let log = CorrectionLog()
+  private let settings = Settings()
+  private lazy var watcher = LiveWatcher(settings: settings)
 
   private var correctHotkey: Hotkey?
   private var reportHotkey: Hotkey?
@@ -26,10 +28,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   private var dismissHotkey: Hotkey?
   private var choiceHotkeys: [Hotkey] = []
 
-  private var watching = false
-
   func applicationDidFinishLaunching(_ notification: Notification) {
-    statusItem.button?.title = "✎"
     rebuildMenu()
 
     panel.onClose = { [weak self] in self?.releaseAcceptHotkeys() }
@@ -41,9 +40,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     correctHotkey = Hotkey(key: kVK_ANSI_G, modifiers: optionKey | cmdKey) { [weak self] in
       self?.correctSelection()
     }
-    if correctHotkey == nil {
-      statusItem.button?.title = "✎!"
-    }
 
     // A hotkey rather than a menu item: opening the status menu moves focus to the menu, so the
     // field we want to describe would no longer be the focused one.
@@ -52,6 +48,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     watcher.onFinding = { [weak self] finding in self?.present(finding) }
+
+    // Last, because the watcher must not start reporting findings before there is something to
+    // report them to.
+    applyWatchSetting()
+  }
+
+  /// ✎ when idle, ✎● while watching, and ✎! when a hotkey could not be claimed. The trouble wins:
+  /// it is the one that needs doing something about.
+  private var statusTitle: String {
+    if hotkeyTrouble != nil { return "✎!" }
+    return settings.watchesAsYouType ? "✎●" : "✎"
   }
 
   /// Registration fails silently when another app already owns the combination, which is worth
@@ -84,21 +91,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     menu.addItem(.separator())
 
-    let watchItem = NSMenuItem(
-      title: "Watch as I type", action: #selector(toggleWatching), keyEquivalent: "")
-    watchItem.target = self
-    watchItem.state = watching ? .on : .off
-    menu.addItem(watchItem)
-
-    if watching {
-      menu.addItem(withTitle: "   \(watcher.state)", action: nil, keyEquivalent: "")
-    }
-
-    let oracleItem = NSMenuItem(
-      title: "Ask the model about misspellings", action: #selector(toggleOracle), keyEquivalent: "")
-    oracleItem.target = self
-    oracleItem.state = watcher.asksTheModel ? .on : .off
-    menu.addItem(oracleItem)
+    menu.addItem(withTitle: watcher.state, action: nil, keyEquivalent: "")
 
     menu.addItem(withTitle: "Correct selection   ⌥⌘G", action: #selector(correctSelection), keyEquivalent: "")
       .target = self
@@ -110,9 +103,73 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
       .target = self
 
     menu.addItem(.separator())
+    let settingsItem = NSMenuItem(title: "Settings", action: nil, keyEquivalent: "")
+    settingsItem.submenu = settingsSubmenu()
+    menu.addItem(settingsItem)
+
+    menu.addItem(.separator())
     menu.addItem(withTitle: "Quit Caret Coach", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
 
     statusItem.menu = menu
+  }
+
+  private func settingsSubmenu() -> NSMenu {
+    let menu = NSMenu()
+
+    let watchItem = NSMenuItem(
+      title: "Watch as I type", action: #selector(toggleWatching), keyEquivalent: "")
+    watchItem.target = self
+    watchItem.state = settings.watchesAsYouType ? .on : .off
+    menu.addItem(watchItem)
+
+    let recordItem = NSMenuItem(
+      title: "Record what I accept", action: #selector(toggleRecording), keyEquivalent: "")
+    recordItem.target = self
+    recordItem.state = settings.recordsAccepted ? .on : .off
+    menu.addItem(recordItem)
+
+    let oracleItem = NSMenuItem(
+      title: "Ask the model about misspellings", action: #selector(toggleOracle), keyEquivalent: "")
+    oracleItem.target = self
+    oracleItem.state = settings.asksTheModel ? .on : .off
+    menu.addItem(oracleItem)
+
+    menu.addItem(.separator())
+
+    let appsItem = NSMenuItem(title: "Watched apps", action: nil, keyEquivalent: "")
+    appsItem.submenu = watchedAppsSubmenu()
+    menu.addItem(appsItem)
+
+    menu.addItem(withTitle: "Add an app…", action: #selector(addWatchedApps), keyEquivalent: "")
+      .target = self
+
+    return menu
+  }
+
+  private func watchedAppsSubmenu() -> NSMenu {
+    let menu = NSMenu()
+    let apps = settings.watchedApps
+
+    guard !apps.isEmpty else {
+      menu.addItem(
+        withTitle: "None — nothing is watched as you type", action: nil, keyEquivalent: "")
+      return menu
+    }
+
+    for app in apps {
+      let item = NSMenuItem(
+        title: app.name, action: #selector(stopWatchingApp(_:)), keyEquivalent: "")
+      item.target = self
+      item.state = .on
+      // The identifier travels on the item rather than being looked up from the title, which two
+      // apps are free to share.
+      item.representedObject = app.bundleID
+      menu.addItem(item)
+    }
+
+    menu.addItem(.separator())
+    menu.addItem(withTitle: "Click one to stop watching it", action: nil, keyEquivalent: "")
+    return menu
   }
 
   @objc private func openAccessibilitySettings() {
@@ -126,19 +183,74 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   }
 
   @objc private func toggleOracle() {
-    watcher.asksTheModel.toggle()
+    settings.asksTheModel.toggle()
     rebuildMenu()
   }
 
+  @objc private func toggleRecording() {
+    settings.recordsAccepted.toggle()
+    rebuildMenu()
+  }
+
+  @objc private func stopWatchingApp(_ item: NSMenuItem) {
+    guard let bundleID = item.representedObject as? String else { return }
+    settings.stopWatching(bundleID)
+    watcher.reconsider()
+    rebuildMenu()
+  }
+
+  /// Choosing the app on disk rather than from the list of what is running: the app you want to
+  /// write in is not necessarily open when you go looking for this setting.
+  @objc private func addWatchedApps() {
+    // A menu-bar app is never the active one, and an open panel from an inactive app opens behind
+    // whatever you were using.
+    NSApp.activate()
+
+    let picker = NSOpenPanel()
+    picker.message = "Choose the apps to watch as you type."
+    picker.prompt = "Watch"
+    picker.directoryURL = URL(filePath: "/Applications")
+    picker.allowedContentTypes = [.application]
+    picker.allowsMultipleSelection = true
+    picker.canChooseDirectories = false
+
+    guard picker.runModal() == .OK else { return }
+
+    var unreadable: [String] = []
+    for url in picker.urls {
+      guard let bundleID = Bundle(url: url)?.bundleIdentifier else {
+        unreadable.append(Settings.name(at: url))
+        continue
+      }
+      settings.watch(WatchedApp(bundleID: bundleID, name: Settings.name(at: url)))
+    }
+
+    watcher.reconsider()
+    rebuildMenu()
+
+    // An app with no bundle identifier cannot be recognised when it comes to the front, so adding
+    // it would put a line in the list that never does anything.
+    if !unreadable.isEmpty {
+      panel.showMessage(
+        "\(unreadable.joined(separator: ", ")) could not be added: macOS reports no identifier for it.")
+    }
+  }
+
   @objc private func toggleWatching() {
-    watching.toggle()
-    if watching {
+    settings.watchesAsYouType.toggle()
+    applyWatchSetting()
+  }
+
+  /// Brings the watcher into line with the setting, whether it was just changed or restored from
+  /// the last run.
+  private func applyWatchSetting() {
+    if settings.watchesAsYouType {
       watcher.start()
     } else {
       watcher.stop()
       panel.close()
     }
-    statusItem.button?.title = watching ? "✎●" : "✎"
+    statusItem.button?.title = statusTitle
     rebuildMenu()
   }
 
@@ -235,7 +347,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
           offset: correction.offset, length: correction.length)
       }
       self?.write(Self.apply(chosen, to: selection.text), over: selection)
-      for correction in chosen { self?.log.record(correction, in: selection.app) }
+      for correction in chosen { self?.record(correction, in: selection.app) }
       self?.releaseAcceptHotkeys()
     }
 
@@ -245,7 +357,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
       // Only what you accepted is recorded. A suggestion you waved away is not a mistake you agree
       // you made, and counting it would teach you the wrong lesson.
       for correction in result.corrections {
-        self?.log.record(correction, in: selection.app)
+        self?.record(correction, in: selection.app)
       }
       self?.releaseAcceptHotkeys()
     }
@@ -266,6 +378,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         panel.showMessage("\(selection.app) would not let the text be changed.")
       }
     }
+  }
+
+  /// Writes an accepted correction to the log, unless the writer turned that off. Corrections are
+  /// accepted in three places, so the check belongs here rather than at each of them.
+  private func record(_ correction: Correction, in app: String) {
+    guard settings.recordsAccepted else { return }
+    log.record(correction, in: app)
   }
 
   /// Applies the corrections back to front, so replacing one span cannot shift the offsets of the
@@ -322,7 +441,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
           in: finding.element, offset: start, length: correction.length,
           with: Self.wording(correction, index))
         if how == .pasted { pasted = true }
-        log.record(correction, in: finding.app)
+        record(correction, in: finding.app)
       } catch {
         refused += 1
       }

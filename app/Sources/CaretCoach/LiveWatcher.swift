@@ -4,8 +4,8 @@ import CorrectionEngine
 
 /// Watches the field you are typing in and reports the clause behind the caret once you pause.
 ///
-/// Every app is watched except those `WatchPolicy` rules out, and within an app only the fields
-/// that hold prose. Reaching everywhere means the filtering has to be right, not the list.
+/// Only the apps the writer named in `Settings` are watched, and within one of those only the
+/// fields that hold prose.
 @MainActor
 final class LiveWatcher {
   struct Finding {
@@ -23,15 +23,9 @@ final class LiveWatcher {
   var onFinding: ((Finding) -> Void)?
   var onNothing: (() -> Void)?
 
-  private var checker = Checker()
+  private let checker = Checker()
+  private let settings: Settings
   private let pause: Duration
-
-  /// Whether misspellings get a second opinion from the on-device model. Measured as helping in
-  /// one case out of six, so it is the writer's choice rather than a default.
-  var asksTheModel: Bool {
-    get { checker.asksTheModel }
-    set { checker.asksTheModel = newValue }
-  }
 
   private var observer: AXObserver?
   private var observedPID: pid_t?
@@ -40,7 +34,8 @@ final class LiveWatcher {
   private var lastChecked = ""
   private var appName = ""
 
-  init(pause: Duration = .milliseconds(350)) {
+  init(settings: Settings, pause: Duration = .milliseconds(350)) {
+    self.settings = settings
     self.pause = pause
   }
 
@@ -64,6 +59,13 @@ final class LiveWatcher {
     follow(NSWorkspace.shared.frontmostApplication)
   }
 
+  /// Re-reads the settings against whatever is in front, so an app added to the list starts being
+  /// watched at once rather than after switching away from it and back.
+  func reconsider() {
+    guard activationObserver != nil else { return }
+    follow(NSWorkspace.shared.frontmostApplication)
+  }
+
   func stop() {
     if let activationObserver {
       NSWorkspace.shared.notificationCenter.removeObserver(activationObserver)
@@ -72,6 +74,7 @@ final class LiveWatcher {
     detach()
     work?.cancel()
     work = nil
+    state = "not watching"
   }
 
   // MARK: - following the frontmost app
@@ -83,8 +86,8 @@ final class LiveWatcher {
       state = "no app in front"
       return
     }
-    guard WatchPolicy.shouldWatch(app) else {
-      state = "\(app.localizedName ?? bundleID): not watched, by policy"
+    guard settings.watches(bundleID) else {
+      state = "\(app.localizedName ?? bundleID): not on the watched list"
       return
     }
 
@@ -201,8 +204,11 @@ final class LiveWatcher {
     // It gets the sentence as far as the caret, including the half-typed word the checker itself
     // ignores. Judging "whach me as i" leaves out exactly the context that makes "watch" obvious,
     // and this component is only worth having for its reading of the sentence.
-    let context = ClauseWindow.sentence(in: text, caretAt: caret) ?? window.text
-    let corrections = await checker.betterSpellings(for: result.corrections, in: context)
+    var corrections = result.corrections
+    if settings.asksTheModel {
+      let context = ClauseWindow.sentence(in: text, caretAt: caret) ?? window.text
+      corrections = await checker.betterSpellings(for: corrections, in: context)
+    }
 
     onFinding?(
       Finding(

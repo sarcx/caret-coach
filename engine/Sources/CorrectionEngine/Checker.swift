@@ -20,21 +20,15 @@ public struct Checker: Sendable {
     "qonto", "codegen", "dext", "sidekiq", "anycable", "graphql", "rubocop", "rspec", "sonto",
   ]
 
-  /// Asks the on-device model which word was meant, for misspellings only.
+  /// Replaces the top suggestion for each misspelling with the on-device model's, where the model
+  /// has one. Kept separate from `corrections(in:mayBeIncomplete:)` so the underline can appear at
+  /// once and this can arrive late without holding it up.
   ///
-  /// On by default, which took two reversals to arrive at. Asked to pick a word it scored 6 of 8
-  /// and missed the cases that mattered, so it was left off. Asked instead which *sentence* makes
-  /// sense — a different question, and the one a language model is built for — it scores 7 of 8 and
-  /// gets both hard cases, for 138 ms on misspellings alone.
-  public var asksTheModel = true
-
-  /// Replaces the top suggestion for each misspelling with the model's, where the model has one.
-  /// Kept separate from `corrections(in:mayBeIncomplete:)` so the underline can appear at once and
-  /// this can arrive late without holding it up.
+  /// Whether to ask at all is the caller's decision, because it is the writer's — it costs about
+  /// 140 ms, and only on misspellings.
   public func betterSpellings(
     for corrections: [Correction], in text: String
   ) async -> [Correction] {
-    guard asksTheModel else { return corrections }
     let oracle = WordOracle()
 
     var improved: [Correction] = []

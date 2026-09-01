@@ -1,50 +1,19 @@
 import ApplicationServices
 import AppKit
 
-/// Decides where live mode is welcome. Correcting a selection was always safe, because you asked
-/// for it. Watching everything you type is not: a URL bar, a search box and a terminal are all
-/// text fields, and none of them wants a proofreader.
+/// Decides whether a particular field is somewhere a proofreader is welcome.
+///
+/// Which apps get watched at all is the writer's choice and lives in `Settings`. This is the filter
+/// that runs inside an app they did choose: a URL bar, a search box and a password field are all
+/// text fields, and being asked to watch Slack is not being asked to watch its search box.
 enum WatchPolicy {
-  /// Apps where prose is the exception. Code is not English, and a corrector nagging about a shell
-  /// command or a variable name is worse than useless.
-  static let deniedApps: Set<String> = [
-    "com.apple.Terminal",
-    "com.googlecode.iterm2",
-    "com.mitchellh.ghostty",
-    "com.cmuxterm.app",
-    "com.apple.dt.Xcode",
-    "com.microsoft.VSCode",
-    "com.todesktop.230313mzl4w4u92",  // Cursor
-    "com.jetbrains.intellij",
-    "com.sublimetext.4",
-    "com.1password.1password",
-    "com.apple.keychainaccess",
-    "com.apple.Passwords",
-  ]
-
-  /// Chromium and Electron build their accessibility tree only when something asks for it. This is
-  /// the documented request; it is refused as often as it is honoured, so the result is ignored and
-  /// the app is tried either way.
-  static let needsCoaxing: Set<String> = [
-    "com.brave.Browser",
-    "com.google.Chrome",
-    "com.microsoft.edgemac",
-    "com.tinyspeck.slackmacgap",
-    "com.hnc.Discord",
-    "notion.id",
-    "md.obsidian",
-  ]
-
-  static func shouldWatch(_ app: NSRunningApplication) -> Bool {
-    guard let bundleID = app.bundleIdentifier else { return false }
-    return !deniedApps.contains(bundleID)
-  }
-
+  /// Chromium and Electron build their accessibility tree only when something asks for it. Asked of
+  /// every app rather than of a list of the ones known to need it: the request means nothing to a
+  /// native app and is ignored there, and a hardcoded list could never keep up with what the writer
+  /// adds.
   static func coaxAccessibility(from app: NSRunningApplication) {
-    guard let bundleID = app.bundleIdentifier, needsCoaxing.contains(bundleID) else { return }
     let element = AXUIElementCreateApplication(app.processIdentifier)
-    _ = AXUIElementSetAttributeValue(
-      element, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+    _ = AXUIElementSetAttributeValue(element, "AXManualAccessibility" as CFString, kCFBooleanTrue)
   }
 
   /// Whether this particular field is somewhere prose gets written.
