@@ -49,6 +49,29 @@ let fixtures: [Fixture] = [
     shape: .sentence,
     mustFlag: []),
 
+  // --- not English at all ---
+
+  // Every rule, both spellers and the model are English. Handed Bulgarian they do not fall silent,
+  // they answer confidently, so the alphabet decides before any of them are asked.
+  Fixture(
+    text: "Утре ще изпратя фактурата",
+    shape: .sentence,
+    mustFlag: []),
+
+  // Mixed, and a Cyrillic article stuck onto a Latin word is the case that catches a filter written
+  // as "does it contain any Latin letters".
+  Fixture(
+    text: "Ще ти пратя invoice-а утре",
+    shape: .sentence,
+    mustFlag: []),
+
+  // The other direction, which the alphabet check must not break: an English sentence stays checked
+  // when one Bulgarian word is quoted inside it.
+  Fixture(
+    text: "The Bulgarian for hello is здравей and i use it daily",
+    shape: .sentence,
+    mustFlag: ["i"]),
+
   // --- whole sentences, the patterns a Bulgarian speaker hits most ---
 
   Fixture(

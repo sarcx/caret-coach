@@ -322,6 +322,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   }
 
   private func check(_ selection: (text: String, element: AXUIElement, app: String)) async {
+    // Said out loud here, unlike in live mode: you pressed the key and asked, so silence would read
+    // as the app being broken.
+    switch Script.of(selection.text) {
+    case .cyrillic:
+      panel.showMessage("That is Cyrillic. Caret Coach only checks English.")
+      return
+    case .other:
+      panel.showMessage("That is not written in the Latin alphabet. Caret Coach only checks English.")
+      return
+    case .wordless:
+      panel.showMessage("There are no words in that to check.")
+      return
+    case .latin:
+      break
+    }
+
     let result: CorrectionResult
     do {
       // Selected text is deliberate, so it is judged as written rather than as a half-typed clause.

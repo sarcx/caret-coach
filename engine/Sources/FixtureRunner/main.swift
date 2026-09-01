@@ -10,6 +10,9 @@ struct Outcome {
 
   var failed: Bool {
     if !missed.isEmpty { return true }
+    // A fixture with nothing to flag has to come back clean whatever its shape, which is what
+    // "empty means nothing at all may be flagged" was always meant to say.
+    if fixture.mustBeClean { return !extra.isEmpty }
     // Noise on a fragment or a cut-off clause is the failure this harness exists to catch.
     return !extra.isEmpty && fixture.shape != .sentence
   }
@@ -68,6 +71,15 @@ if CommandLine.arguments.contains("--schema") {
   exit(0)
 }
 
+// Pure logic, no server and no model needed — so they run before the check for one.
+if CommandLine.arguments.contains("--clauses") {
+  exit(runClauseChecks() ? 0 : 1)
+}
+
+if CommandLine.arguments.contains("--script") {
+  exit(runScriptChecks() ? 0 : 1)
+}
+
 do {
   try Corrector.check()
 } catch {
@@ -92,11 +104,6 @@ if CommandLine.arguments.contains("--spellers") {
 if CommandLine.arguments.contains("--oracle") {
   await runOracleChecks()
   exit(0)
-}
-
-// Pure logic, no server and no model needed.
-if CommandLine.arguments.contains("--clauses") {
-  exit(runClauseChecks() ? 0 : 1)
 }
 
 // The engine as the app will use it: LanguageTool plus the personal rules.

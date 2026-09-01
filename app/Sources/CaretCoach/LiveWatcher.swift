@@ -189,6 +189,14 @@ final class LiveWatcher {
     guard window.text != lastChecked else { return }
     lastChecked = window.text
 
+    // Nothing in this engine speaks anything but English, so a clause in another alphabet is left
+    // alone rather than corrected badly. Silently, because switching keyboards is not a mistake to
+    // be told about every time.
+    guard Script.of(window.text) == .latin else {
+      onNothing?()
+      return
+    }
+
     // Deliberately told it may be unfinished: this is a clause someone is in the middle of.
     guard
       let result = try? await checker.corrections(in: window.text, mayBeIncomplete: true),

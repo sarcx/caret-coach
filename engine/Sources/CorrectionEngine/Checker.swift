@@ -69,7 +69,12 @@ public struct Checker: Sendable {
       !known.contains { $0.span.overlaps(candidate.span) }
     }
 
-    let all = (known + mine).sorted { $0.offset < $1.offset }
+    // A word in another alphabet is not a misspelling of an English one. Dropped here rather than
+    // at each source, because both of them will flag "здравей" and then compete to suggest which
+    // English word it should have been.
+    let english = (known + mine).filter { Script.isEntirelyLatin($0.original) }
+
+    let all = english.sorted { $0.offset < $1.offset }
     return CorrectionResult(
       corrections: await Self.withSpellingAlternatives(all, in: text),
       discarded: fromRules.discarded)
