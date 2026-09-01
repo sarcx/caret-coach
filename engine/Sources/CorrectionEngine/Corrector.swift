@@ -27,6 +27,11 @@ public struct CorrectionResult: Sendable {
     case notInTheText
     case changesNothing
     case duplicate
+    /// Written in an alphabet this engine does not read.
+    case notEnglish
+    /// Part of a URL, a path or an identifier — something that is not prose and cannot be
+    /// proofread.
+    case notProse
   }
 }
 

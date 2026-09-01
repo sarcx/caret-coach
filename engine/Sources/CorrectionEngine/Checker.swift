@@ -69,15 +69,30 @@ public struct Checker: Sendable {
       !known.contains { $0.span.overlaps(candidate.span) }
     }
 
-    // A word in another alphabet is not a misspelling of an English one. Dropped here rather than
-    // at each source, because both of them will flag "здравей" and then compete to suggest which
-    // English word it should have been.
-    let english = (known + mine).filter { Script.isEntirelyLatin($0.original) }
+    // Both refusals are made here rather than at each source, because every source is capable of
+    // the same mistake: a word in another alphabet is not a misspelling of an English one, and a
+    // span inside a URL is not a word at all.
+    //
+    // Recorded rather than quietly filtered, so the harness can show what never reached the
+    // screen.
+    let verbatim = Verbatim(in: text)
+    var kept: [Correction] = []
+    var refused: [(Correction, CorrectionResult.DiscardReason)] = []
 
-    let all = english.sorted { $0.offset < $1.offset }
+    for correction in known + mine {
+      if !Script.isEntirelyLatin(correction.original) {
+        refused.append((correction, .notEnglish))
+      } else if verbatim.touches(correction.span) {
+        refused.append((correction, .notProse))
+      } else {
+        kept.append(correction)
+      }
+    }
+
+    let all = kept.sorted { $0.offset < $1.offset }
     return CorrectionResult(
       corrections: await Self.withSpellingAlternatives(all, in: text),
-      discarded: fromRules.discarded)
+      discarded: fromRules.discarded + refused)
   }
 
   /// Adds Apple's candidates to every misspelling, its contextual guess first. Where the two

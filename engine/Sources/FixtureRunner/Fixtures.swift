@@ -72,6 +72,31 @@ let fixtures: [Fixture] = [
     shape: .sentence,
     mustFlag: ["i"]),
 
+  // --- not prose: URLs, paths, identifiers ---
+
+  Fixture(
+    text: "Please open https://github.com/todor/caret-coach and read the notes",
+    shape: .sentence,
+    mustFlag: []),
+
+  // The case the whole filter exists for. LanguageTool handles the path but still flags the
+  // "CaretCoach" inside it, and accepting that suggestion would break the path.
+  Fixture(
+    text: "Read app/Sources/CaretCoach/Settings.swift before the meeting",
+    shape: .sentence,
+    mustFlag: []),
+
+  Fixture(
+    text: "The userName field is set by the client",
+    shape: .sentence,
+    mustFlag: []),
+
+  // The other direction: a link in the sentence must not stop the sentence being checked.
+  Fixture(
+    text: "I sended the link https://dext.com/invoices to you",
+    shape: .sentence,
+    mustFlag: ["sended"]),
+
   // --- whole sentences, the patterns a Bulgarian speaker hits most ---
 
   Fixture(

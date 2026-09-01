@@ -80,6 +80,10 @@ if CommandLine.arguments.contains("--script") {
   exit(runScriptChecks() ? 0 : 1)
 }
 
+if CommandLine.arguments.contains("--verbatim") {
+  exit(runVerbatimChecks() ? 0 : 1)
+}
+
 do {
   try Corrector.check()
 } catch {
