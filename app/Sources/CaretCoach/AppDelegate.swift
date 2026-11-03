@@ -436,11 +436,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
   /// Each span is replaced in place, back to front, and only after checking that the words still
   /// sit where they did — you may have carried on typing since the suggestion appeared.
+  ///
+  /// The caret goes back where it was. Replacing a span leaves the caret at the end of it, which
+  /// throws you back into the middle of a sentence you had already typed past — so the position is
+  /// noted first and carried through every replacement.
   private func applyLive(_ finding: LiveWatcher.Finding, choosing index: Int) {
     var moved = 0
     var refused = 0
+    var applied = 0
     var pasted = false
     let before = FocusedText.value(of: finding.element)
+    var caret = FocusedText.caretOffset(of: finding.element)
 
     for correction in finding.corrections.sorted(by: { $0.offset > $1.offset }) {
       let start = finding.clause.offset + correction.offset
@@ -452,24 +458,42 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         continue
       }
 
+      let wording = Self.wording(correction, index)
       do {
         let how = try FocusedText.replace(
-          in: finding.element, offset: start, length: correction.length,
-          with: Self.wording(correction, index))
+          in: finding.element, offset: start, length: correction.length, with: wording)
         if how == .pasted { pasted = true }
+        applied += 1
+        // Safe to keep applying to the running value: the spans are taken back to front, so every
+        // span still to come sits before this one and its offset has not moved.
+        caret = caret.map {
+          Caret.moved($0, whenReplacing: start, correction.length, with: wording)
+        }
         record(correction, in: finding.app)
       } catch {
         refused += 1
       }
     }
 
+    let restoreCaret = {
+      guard applied > 0, let caret else { return }
+      FocusedText.moveCaret(in: finding.element, to: caret)
+    }
+
     // A paste is a keystroke sent into another app, and nothing reports whether it landed. The only
     // way to know is to look at the text a moment later.
     if pasted {
       DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
-        guard FocusedText.value(of: finding.element) == before else { return }
+        guard FocusedText.value(of: finding.element) == before else {
+          // Moving the caret any earlier than this would only have the arriving paste move it
+          // again.
+          restoreCaret()
+          return
+        }
         self?.panel.showMessage("\(finding.app) would not accept the change.")
       }
+    } else {
+      restoreCaret()
     }
 
     // Saying nothing when a correction did not land is the worst of the options: it looks like the

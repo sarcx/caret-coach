@@ -84,6 +84,10 @@ if CommandLine.arguments.contains("--verbatim") {
   exit(runVerbatimChecks() ? 0 : 1)
 }
 
+if CommandLine.arguments.contains("--caret") {
+  exit(runCaretChecks() ? 0 : 1)
+}
+
 do {
   try Corrector.check()
 } catch {

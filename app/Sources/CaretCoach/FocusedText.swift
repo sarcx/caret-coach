@@ -179,6 +179,17 @@ enum FocusedText {
     selectedRange(element).map { Int($0.location) }
   }
 
+  /// Puts the caret somewhere, as a selection of no width — which is what "the caret is here" means
+  /// to the accessibility API.
+  ///
+  /// A refusal is not reported. This runs after a correction has already landed, and an app that
+  /// will not move its caret leaves the writer exactly where they would have been anyway.
+  static func moveCaret(in element: AXUIElement, to offset: Int) {
+    var range = CFRange(location: offset, length: 0)
+    guard let asValue = AXValueCreate(.cfRange, &range) else { return }
+    _ = AXUIElementSetAttributeValue(element, kAXSelectedTextRangeAttribute as CFString, asValue)
+  }
+
   /// The caret's rectangle in accessibility coordinates, or nil when no answer is worth using.
   ///
   /// Three ranges are tried, because fields disagree about what they will measure: an empty range
