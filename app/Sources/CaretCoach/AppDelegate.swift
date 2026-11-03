@@ -32,6 +32,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     rebuildMenu()
 
     panel.onClose = { [weak self] in self?.releaseAcceptHotkeys() }
+    panel.onShow = { [weak self] in self?.installDismissHotkey() }
 
     if !FocusedText.isPermitted {
       FocusedText.requestPermission()
@@ -531,15 +532,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
   // MARK: - the keys the panel borrows
 
-  /// ⌥⏎ and esc belong to the app only while the panel is up, so they are never taken away from
+  /// ⌥⏎ and ⌥1–⌥5 belong to the app only while a suggestion is up, so they are never taken away from
   /// whatever you are typing in.
   private func installAcceptHotkeys() {
     guard acceptHotkey == nil else { return }
     acceptHotkey = Hotkey(key: kVK_Return, modifiers: optionKey) { [weak self] in
       self?.panel.acceptFromHotkey()
-    }
-    dismissHotkey = Hotkey(key: kVK_Escape, modifiers: 0) { [weak self] in
-      self?.panel.close()
     }
 
     // Option and a digit, not a bare digit: while the panel is up you are still typing, and a
@@ -550,6 +548,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         key: key, modifiers: optionKey,
         action: { [weak self] in self?.panel.chooseFromHotkey(index) })
       if let hotkey { choiceHotkeys.append(hotkey) }
+    }
+  }
+
+  /// Esc is claimed for anything the panel shows, not only suggestions: a message has no other way
+  /// to be closed.
+  private func installDismissHotkey() {
+    guard dismissHotkey == nil else { return }
+    dismissHotkey = Hotkey(key: kVK_Escape, modifiers: 0) { [weak self] in
+      self?.panel.close()
     }
   }
 

@@ -16,6 +16,10 @@ final class CorrectionPanel: NSPanel {
   /// keys it borrowed are always given back.
   var onClose: (() -> Void)?
 
+  /// Called whenever the panel appears, message or suggestion. It has no close button and never
+  /// takes focus, so whatever this hands out is the only way to make it go away again.
+  var onShow: (() -> Void)?
+
   init() {
     super.init(
       contentRect: NSRect(x: 0, y: 0, width: 420, height: 120),
@@ -73,7 +77,7 @@ final class CorrectionPanel: NSPanel {
     for (index, correction) in corrections.enumerated() {
       stack.addView(row(index + 1, correction), in: .top)
     }
-    stack.addView(footer(), in: .top)
+    stack.addView(footer("⌥⏎ accept    esc dismiss"), in: .top)
 
     // The caret if the app knows where it is; otherwise the field it is in, which is still beside
     // what you are writing. The mouse pointer is the last resort, and it is a poor one — it may be
@@ -86,10 +90,13 @@ final class CorrectionPanel: NSPanel {
       positionNearMouse()
     }
     orderFrontRegardless()
+    onShow?()
   }
 
   func showMessage(_ message: String) {
     onAccept = nil
+    // A message replacing a suggestion must not leave ⌥1–⌥5 applying the suggestion that is gone.
+    showsChoices = false
     stack.setViews([], in: .top)
 
     // Wrapping, because these run to several lines: the field report is a small table.
@@ -100,9 +107,11 @@ final class CorrectionPanel: NSPanel {
     label.textColor = .labelColor
     label.preferredMaxLayoutWidth = 380
     stack.addView(label, in: .top)
+    stack.addView(footer("esc dismiss"), in: .top)
 
     positionNearMouse()
     orderFrontRegardless()
+    onShow?()
   }
 
   func acceptFromHotkey() {
@@ -182,8 +191,8 @@ final class CorrectionPanel: NSPanel {
     return row
   }
 
-  private func footer() -> NSView {
-    let label = NSTextField(labelWithString: "⌥⏎ accept    esc dismiss")
+  private func footer(_ keys: String) -> NSView {
+    let label = NSTextField(labelWithString: keys)
     label.font = .monospacedSystemFont(ofSize: 10, weight: .regular)
     label.textColor = .tertiaryLabelColor
     return label
