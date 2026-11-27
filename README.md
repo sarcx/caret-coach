@@ -1,5 +1,8 @@
 # caret-coach
 
+> **Purely vibe-coded.** Every line was written by an AI, and not one of them has been reviewed
+> by a human. Read it, run it and borrow from it with that in mind.
+
 A macOS menu-bar app that watches what you type and corrects your English on the spot — using
 Apple's on-device model, so nothing you write leaves the Mac. Apple Notes first; other apps
 later, if it earns them.
